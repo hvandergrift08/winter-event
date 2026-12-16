@@ -147,14 +147,22 @@
     return Math.max(0, end - game.startAt - (game.pausedTotal || 0));
   }
   const isStarted = (game, now) => !!(game && game.startAt && now >= game.startAt);
-  const creditsOf = room => Object.values((room && room.credits) || {}).reduce((a, c) => a + (Number(c.ms) || 0), 0);
+  // Time a room has been on a help pause (counted as a credit while it runs).
+  function holdMs(room, game, now) {
+    const h = room && room.hold;
+    if (!h || h.el == null) return 0;
+    const end = room.finish ? room.finish.elapsed : gameElapsed(game, now);
+    return Math.max(0, end - h.el);
+  }
+  const creditsOf = (room, game, now) => Object.values((room && room.credits) || {}).reduce((a, c) => a + (Number(c.ms) || 0), 0) + holdMs(room, game, now);
+  const HELP_KINDS = { supplies: 'Out of supplies', stuck: 'Students are stuck', tech: 'Tech problem', other: 'Something else' };
   const penaltyOf = room => (room && room.progress && room.progress.penaltyMs) || 0;
   const stepOf = room => {
     const s = room && room.progress && room.progress.step;
     return Number.isInteger(s) ? Math.min(Math.max(s, 0), LAST_PLAYABLE) : 0;
   };
   function roomScore(room, game, now) {
-    const pen = penaltyOf(room), cred = creditsOf(room);
+    const pen = penaltyOf(room), cred = creditsOf(room, game, now);
     if (room && room.finish) {
       const s = room.finish.elapsed + pen - cred;
       return { done: true, finished: true, raw: room.finish.elapsed, pen, cred, score: Math.min(CAP, Math.max(0, s)), capped: s >= CAP };
@@ -484,7 +492,7 @@
       return '<header class="topbar"><div class="who"><strong>Room ' + esc(h.room) + '</strong><span>' + esc(h.teacher) + '</span>' +
         '<span class="chip" style="color:' + t.color + '">' + esc(t.name) + '</span></div>' +
         '<div class="clock-wrap"><div class="clock" data-clock>0:00</div><div class="clock-sub" data-clocksub></div></div>' +
-        '<div class="status"><span class="dot" data-conn></span><span data-conntxt></span><button class="btn ghost sm" data-menu aria-label="Room menu">Room menu</button></div></header>';
+        '<div class="status"><span class="dot" data-conn></span><span data-conntxt></span><button class="btn sm help-btn" data-help>Help</button><button class="btn ghost sm" data-menu aria-label="Room menu">Room menu</button></div></header>';
     }
     function bindTopbar() {
       const b = $('[data-menu]');
@@ -492,6 +500,7 @@
         '<h2>' + esc(roomName(roomId)) + '</h2><p class="muted">Leaving frees this room so it can be opened on another computer. Progress is saved.</p>' +
         '<div class="row"><button class="btn" data-x>Close</button><button class="btn danger" data-leave>Leave this room</button></div>',
         { onOpen(w, close) { $('[data-x]', w).onclick = close; $('[data-leave]', w).onclick = () => { close(); leaveRoom(); }; } });
+      const hb = $('[data-help]'); if (hb) hb.onclick = openHelp;
       updateTopbar();
     }
     function updateTopbar() {
@@ -499,6 +508,67 @@
       if (!d) return;
       d.className = 'dot' + (connected ? '' : ' off');
       t.textContent = DB.mode === 'demo' ? 'Demo' : (connected ? 'Online' : 'Reconnecting…');
+    }
+
+    /* ---- help requests ---- */
+    function openHelp() {
+      if (!roomId) return;
+      const cur = room && room.help;
+      if (cur) {
+        openModal('<h2>Help is on the way</h2>' +
+          '<p><strong>' + esc(HELP_KINDS[cur.kind] || 'Help') + '</strong>' + (cur.text ? ': ' + esc(cur.text) : '') + '</p>' +
+          (cur.reply ? '<p class="help-reply">Reply: ' + esc(cur.reply) + '</p>' : '<p class="muted">The event coordinator has your request and will reply here.</p>') +
+          '<div class="row"><button class="btn" data-cancel>Cancel my request</button><button class="btn primary" data-x>Close</button></div>', {
+          onOpen(w, close) {
+            $('[data-x]', w).onclick = close;
+            $('[data-cancel]', w).onclick = () => { DB.remove('rooms/' + roomId + '/help'); log(roomName(roomId) + ' canceled their help request', roomId); close(); };
+          }
+        });
+        return;
+      }
+      const opts = Object.entries(HELP_KINDS).map(([k, l], n) => '<label class="help-opt"><input type="radio" name="hk" value="' + k + '"' + (n === 0 ? ' checked' : '') + '> ' + esc(l) + '</label>').join('');
+      openModal('<h2>Ask for help</h2><p class="muted">This goes straight to the event coordinator\'s screen.</p>' +
+        '<div class="help-opts">' + opts + '</div>' +
+        '<label for="help-text" data-hlabel style="margin-top:1rem">Which supplies do you need?</label><textarea id="help-text" rows="3" class="help-text" placeholder="e.g. 2 more ping pong balls"></textarea>' +
+        '<div class="feedback" data-fb></div>' +
+        '<div class="row"><button class="btn" data-x>Cancel</button><button class="btn primary big" data-send>Send for help</button></div>', {
+        onOpen(w, close) {
+          const lbl = $('[data-hlabel]', w), ta = $('#help-text', w);
+          const kind = () => ($('input[name=hk]:checked', w) || {}).value || 'other';
+          const relabel = () => {
+            const k = kind();
+            lbl.textContent = k === 'supplies' ? 'Which supplies do you need?' : 'What\'s going on? (optional)';
+            ta.placeholder = k === 'supplies' ? 'e.g. 2 more ping pong balls' : k === 'stuck' ? 'e.g. Stuck on the map overlays' : k === 'tech' ? 'e.g. Video 3 won\'t play' : 'Add a short note';
+          };
+          $$('input[name=hk]', w).forEach(r => r.addEventListener('change', relabel));
+          relabel();
+          $('[data-x]', w).onclick = close;
+          $('[data-send]', w).onclick = () => {
+            const k = kind(), text = ta.value.trim();
+            if (k === 'supplies' && !text) { $('[data-fb]', w).textContent = 'Type which supplies you need.'; ta.focus(); return; }
+            DB.set('rooms/' + roomId + '/help', { kind: k, text: text.slice(0, 300), at: DB.now(), status: 'open' });
+            log(roomName(roomId) + ' asked for help: ' + (HELP_KINDS[k] || k) + (text ? ' (' + text.slice(0, 80) + ')' : ''), roomId);
+            close();
+          };
+        }
+      });
+    }
+    let helpPill = null, holdEl = null;
+    function updateHelpUI(md) {
+      const show = roomId && md !== 'pick' && md !== 'kicked' && md !== 'released';
+      const hp = show && room && room.help;
+      if (hp) {
+        if (!helpPill) { helpPill = document.createElement('button'); helpPill.className = 'help-pill'; helpPill.onclick = openHelp; document.body.appendChild(helpPill); }
+        const txt = hp.reply ? 'Reply: ' + hp.reply : 'Help requested. Waiting for a reply…';
+        if (helpPill.textContent !== txt) { helpPill.textContent = txt; helpPill.classList.toggle('replied', !!hp.reply); }
+      } else if (helpPill) { helpPill.remove(); helpPill = null; }
+      const held = show && md === 'play' && room && room.hold;
+      if (held && !holdEl) {
+        holdEl = document.createElement('div'); holdEl.className = 'pause-layer';
+        holdEl.innerHTML = '<div><div class="mark">Clock paused</div><p style="font-size:1.3em">Help is on the way. This time won\'t count against your squad.</p></div>';
+        document.body.appendChild(holdEl);
+        if (player) try { player.pauseVideo(); } catch (e) { }
+      } else if (!held && holdEl) { holdEl.remove(); holdEl = null; }
     }
 
     function renderPick() {
@@ -825,6 +895,7 @@
       if (bd && now - lastBoard > 1000) { lastBoard = now; drawClosed(bd, rooms, game, roomId); }
       const cd = $('[data-countdown]');
       if (cd && game && game.startAt) cd.textContent = Math.max(1, Math.ceil((game.startAt - now) / 1000));
+      updateHelpUI(md);
       const paused = roomId && game && game.status === 'paused' && currentMode() === 'play';
       if (paused && !pauseEl) {
         pauseEl = document.createElement('div'); pauseEl.className = 'pause-layer';
@@ -978,6 +1049,7 @@
     app.innerHTML = '<div class="ctl"><div class="ctl-head"><div><h1>' + esc(G.title) + ': control</h1><div class="muted" data-gstatus></div></div>' +
       '<div class="clock-wrap"><div class="clock" data-clock>0:00</div><div class="clock-sub">Mission clock</div></div>' +
       '<div class="ctl-actions" data-actions></div></div>' +
+      '<div data-alerts></div>' +
       '<div data-tabs></div>' +
       '<div data-pane="rooms"><div class="stats" data-stats></div><div class="ctl-grid"><div data-teams></div><div class="log"><h2>Activity</h2><div data-log></div></div></div></div>' +
       '<div data-pane="board"><div data-cboard></div></div></div>';
@@ -987,8 +1059,94 @@
     tabs.bind(app, drawCB);
     setInterval(drawCB, 1000);
 
+    /* ---- help alerts ---- */
+    let seenHelp = new Set(store.get('ff-seen-help-' + ROOT) || []), audioCtx = null, alertsSig = '';
+    document.addEventListener('pointerdown', () => { try { if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)(); if (audioCtx.state === 'suspended') audioCtx.resume(); } catch (e) { } }, { once: false });
+    function beep() {
+      try {
+        if (!audioCtx) return;
+        [0, 0.22].forEach(t => {
+          const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+          o.frequency.value = 880; o.connect(g); g.connect(audioCtx.destination);
+          g.gain.setValueAtTime(0.0001, audioCtx.currentTime + t);
+          g.gain.exponentialRampToValueAtTime(0.25, audioCtx.currentTime + t + 0.02);
+          g.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + t + 0.18);
+          o.start(audioCtx.currentTime + t); o.stop(audioCtx.currentTime + t + 0.2);
+        });
+      } catch (e) { }
+    }
+    const ago = ms => ms < 60000 ? 'just now' : Math.floor(ms / 60000) + ' min ago';
+    function drawAlerts(now) {
+      const items = G.homerooms.map(h => ({ h, r: rooms[h.room] })).filter(x => x.r && (x.r.help || x.r.hold))
+        .sort((a, b) => ((a.r.help && a.r.help.at) || 0) - ((b.r.help && b.r.help.at) || 0));
+      // sound + tab title for new requests
+      let fresh = false;
+      items.forEach(x => { if (x.r.help) { const k = x.h.room + ':' + x.r.help.at; if (!seenHelp.has(k)) { seenHelp.add(k); fresh = true; } } });
+      if (fresh) { store.set('ff-seen-help-' + ROOT, Array.from(seenHelp).slice(-200)); beep(); }
+      const open = items.filter(x => x.r.help && !x.r.help.reply).length;
+      document.title = (open ? '(' + open + ') Help needed · ' : '') + G.title;
+      const sig = JSON.stringify(items.map(x => [x.h.room, x.r.help, x.r.hold])) + Math.floor(now / 30000);
+      if (sig === alertsSig) return; alertsSig = sig;
+      const el = $('[data-alerts]');
+      if (!items.length) { el.innerHTML = ''; return; }
+      el.innerHTML = '<section class="alerts"><h2>Help requests</h2>' + items.map(({ h, r }) => {
+        const hp = r.help;
+        return '<div class="alert' + (hp && !hp.reply ? ' new' : '') + '">' +
+          '<div class="alert-main"><div class="alert-top"><strong>' + esc(roomName(h.room)) + '</strong>' +
+          (hp ? '<span class="alert-kind">' + esc(HELP_KINDS[hp.kind] || 'Help') + '</span><span class="muted small">' + ago(now - hp.at) + '</span>' : '') +
+          (r.hold ? '<span class="alert-hold">Clock paused, credit <span data-holdms="' + esc(h.room) + '">' + fmt(holdMs(r, game, now)) + '</span></span>' : '') + '</div>' +
+          (hp && hp.text ? '<div class="alert-text">' + esc(hp.text) + '</div>' : '') +
+          (hp && hp.reply ? '<div class="muted small">You replied: ' + esc(hp.reply) + '</div>' : '') + '</div>' +
+          '<div class="alert-btns">' +
+          (hp ? '<button class="btn sm" data-reply="' + esc(h.room) + '" data-msg="I\'m on my way!">On my way</button>' +
+            '<button class="btn sm" data-reply="' + esc(h.room) + '" data-msg="Supplies are coming.">Supplies coming</button>' +
+            '<button class="btn sm" data-reply="' + esc(h.room) + '" data-msg="">Reply…</button>' : '') +
+          (r.hold ? '<button class="btn sm primary" data-hold="off" data-room="' + esc(h.room) + '">Resume their clock</button>'
+            : '<button class="btn sm" data-hold="on" data-room="' + esc(h.room) + '">Pause their clock</button>') +
+          (hp ? '<button class="btn sm ghost" data-resolve="' + esc(h.room) + '">Done</button>' : '') +
+          '</div></div>';
+      }).join('') + '</section>';
+    }
+    setInterval(() => {
+      const now = DB.now();
+      $$('[data-holdms]').forEach(el => { const r = rooms[el.dataset.holdms]; if (r && r.hold) el.textContent = fmt(holdMs(r, game, now)); });
+    }, 1000);
+    function holdOn(id) {
+      const now = DB.now();
+      if (!isStarted(game, now)) return;
+      DB.set('rooms/' + id + '/hold', { el: gameElapsed(game, now), at: now });
+      log('Control paused the clock for ' + roomName(id), id);
+    }
+    function holdOff(id) {
+      const r = rooms[id]; if (!r || !r.hold) return;
+      const ms = holdMs(r, game, DB.now());
+      if (ms > 0) DB.push('rooms/' + id + '/credits', { ms, reason: 'Clock paused for help', at: DB.now() });
+      DB.remove('rooms/' + id + '/hold');
+      log('Control resumed ' + roomName(id) + ' (' + fmt(ms) + ' credited)', id);
+    }
+    app.addEventListener('click', async e => {
+      const rb = e.target.closest('[data-reply]');
+      if (rb) {
+        const id = rb.dataset.reply;
+        let msg = rb.dataset.msg;
+        if (!msg) { const v = await promptBox({ title: 'Reply to ' + roomName(id), fields: [{ label: 'Message', placeholder: 'e.g. Ask your ASB helper for the map pieces' , validate: x => x ? '' : 'Type a message.' }], ok: 'Send reply' }); if (!v) return; msg = v[0]; }
+        DB.update('rooms/' + id + '/help', { reply: msg.slice(0, 200), status: 'replied', replyAt: DB.now() });
+        log('Control replied to ' + roomName(id) + ': ' + msg.slice(0, 80), id);
+        return;
+      }
+      const hb = e.target.closest('[data-hold]');
+      if (hb) { hb.dataset.hold === 'on' ? holdOn(hb.dataset.room) : holdOff(hb.dataset.room); return; }
+      const dn = e.target.closest('[data-resolve]');
+      if (dn) {
+        const id = dn.dataset.resolve;
+        if (rooms[id] && rooms[id].hold) holdOff(id);
+        DB.remove('rooms/' + id + '/help'); log('Control closed the help request for ' + roomName(id), id);
+      }
+    });
+
     function draw() {
       const now = DB.now();
+      drawAlerts(now);
       const status = !game || !game.startAt ? 'lobby' : (now < game.startAt ? 'countdown' : game.status);
       $('[data-gstatus]').textContent = {
         lobby: 'Waiting to start. Teachers are checking in.', countdown: 'Countdown running on every screen.',
@@ -1036,7 +1194,9 @@
       if (c && c.failed && c.failed.length) warns.push('Videos failing: ' + esc(c.failed.join(', ')));
       if (c && !c.api && c.total > c.placeholders) warns.push('YouTube player didn\'t load');
       if (r && r.claim && !on) warns.push('Offline');
-      return '<div class="card' + (stuck ? ' stuck' : '') + (r && r.claim && !on ? ' offline' : '') + '">' +
+      if (r && r.help) warns.unshift('Help: ' + esc(HELP_KINDS[r.help.kind] || 'requested'));
+      if (r && r.hold) warns.unshift('Clock paused for help');
+      return '<div class="card' + (stuck ? ' stuck' : '') + (r && r.help ? ' needs-help' : '') + (r && r.claim && !on ? ' offline' : '') + '">' +
         '<div class="top"><span class="rm">' + esc(h.room) + '</span><span>' + esc(h.teacher) + '</span><span class="dot ' + (on ? '' : (r && r.claim ? 'off' : 'warn')) + '" title="' + (on ? 'Online' : 'Offline') + '"></span></div>' +
         (sc.done ? '<div class="done-line">' + (sc.finished ? 'Finished ' + fmt(sc.score) : 'Capped ' + fmt(CAP)) + '</div>'
           : '<div class="step">' + (r && r.claim ? esc(st.label) : '<span class="muted">Not checked in</span>') + '</div>') +
@@ -1069,7 +1229,7 @@
           const v = await promptBox({ title: 'Reset the whole game?', text: 'This clears every room\'s progress, times, hints and the activity log. Check-ins are kept. Type RESET to confirm.', fields: [{ label: 'Confirm', placeholder: 'RESET' }], ok: 'Reset game' });
           if (!v || v[0].toUpperCase() !== 'RESET') return;
           const upd = { game: { status: 'lobby', runId: newId() }, log: null };
-          G.homerooms.forEach(h => { const p = 'rooms/' + h.room + '/'; upd[p + 'progress'] = null; upd[p + 'finish'] = null; upd[p + 'credits'] = null; });
+          G.homerooms.forEach(h => { const p = 'rooms/' + h.room + '/'; upd[p + 'progress'] = null; upd[p + 'finish'] = null; upd[p + 'credits'] = null; upd[p + 'help'] = null; upd[p + 'hold'] = null; });
           DB.update('', upd);
           log('Game reset');
         }
@@ -1090,6 +1250,7 @@
         (i > 0 ? '<button class="btn" data-m="back">Go back one step</button>' : '') +
         '<div style="display:flex;gap:.6rem"><select data-jumpto>' + opts + '</select><button class="btn" data-m="jump">Jump</button></div>' +
         '<button class="btn" data-m="credit">Give a time credit (tech problem)</button>' +
+        (r.hold ? '<button class="btn primary" data-m="holdoff">Resume this room\'s clock (credit the paused time)</button>' : '<button class="btn" data-m="holdon">Pause this room\'s clock</button>') +
         (r.finish ? '<button class="btn danger" data-m="unfinish">Clear finish time</button>' : '<button class="btn" data-m="finish">Record finish time by hand (from paper log)</button>') +
         (r.claim ? '<button class="btn danger" data-m="release">Release this room from its computer</button>' : '') +
         '</div><div class="row"><button class="btn primary" data-x>Done</button></div>', {
@@ -1106,6 +1267,8 @@
             if (act === 'next') setStep(i + 1, 'advanced');
             if (act === 'back') setStep(i - 1, 'back one step');
             if (act === 'jump') setStep(Number($('[data-jumpto]', w).value), 'jump');
+            if (act === 'holdon') { holdOn(id); close(); return; }
+            if (act === 'holdoff') { holdOff(id); close(); return; }
             if (act === 'credit') {
               close();
               const v = await promptBox({ title: 'Time credit for ' + roomName(id), text: 'Minutes to subtract from their final time.', fields: [

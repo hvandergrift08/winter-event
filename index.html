@@ -353,6 +353,28 @@ label{display:block;font-weight:700;margin:0 0 .35em}
 .timer-label{font-family:var(--display);font-weight:800;font-size:clamp(2rem,4vw,4rem);color:var(--ice);margin-bottom:.2em}
 .timer-num{font-family:var(--display);font-weight:900;font-size:min(48vh,40vw);line-height:1;font-variant-numeric:tabular-nums;color:var(--frost);text-shadow:0 0 60px rgba(143,208,255,.5)}
 .timer-num.timer-freeze{font-size:min(30vh,22vw);color:var(--tinsel)}
+
+/* ---------- help requests ---------- */
+.help-btn{border-color:var(--tinsel);color:var(--tinsel)}
+.help-pill{position:fixed;top:5.6rem;right:1rem;z-index:30;max-width:min(520px,80vw);text-align:left;cursor:pointer;font:inherit;font-size:.8em;font-weight:700;padding:.55em 1em;border-radius:12px;border:2px solid var(--tinsel);background:#2a2208;color:#ffe7a3;box-shadow:0 10px 30px rgba(0,0,0,.4)}
+.help-pill.replied{border-color:var(--ok);background:#0b2e22;color:#c9f7e4}
+.help-reply{border-left:5px solid var(--ok);padding:.4em .8em;background:rgba(95,224,168,.1);border-radius:0 10px 10px 0}
+.help-opts{display:grid;gap:.5rem}
+.help-opt{display:flex;align-items:center;gap:.6em;font-weight:700;margin:0;padding:.5em .8em;border:2px solid var(--line);border-radius:12px;cursor:pointer}
+.help-opt input{width:1.2em;height:1.2em;accent-color:var(--royal)}
+.help-text{width:100%;background:rgba(0,0,0,.25);border:2px solid var(--line);border-radius:12px;padding:.55em .8em;font:inherit;color:inherit;resize:vertical}
+.alerts{background:#2a1a12;border:2px solid var(--stamp);border-radius:16px;padding:1rem 1.2rem;margin:0 0 1.2rem}
+.alerts h2{font-size:1.6em;margin-bottom:.6rem;color:#ffb4ac}
+.alert{display:flex;flex-wrap:wrap;gap:.6rem 1rem;align-items:center;justify-content:space-between;padding:.7rem 0;border-top:1px solid rgba(255,255,255,.12)}
+.alert:first-of-type{border-top:0}
+.alert.new .alert-top strong{color:var(--tinsel)}
+.alert-top{display:flex;flex-wrap:wrap;gap:.4rem .9rem;align-items:baseline}
+.alert-top strong{font-size:1.15em}
+.alert-kind{font-weight:700;color:#ffcf6b}
+.alert-hold{font-weight:700;color:var(--ok)}
+.alert-text{margin-top:.2rem}
+.alert-btns{display:flex;flex-wrap:wrap;gap:.4rem}
+.card.needs-help{box-shadow:0 0 0 3px var(--stamp) inset}
 @media (max-width:760px){
   .topbar{grid-template-columns:1fr auto}
   .topbar .status{display:none}
