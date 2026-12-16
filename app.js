@@ -649,7 +649,7 @@
         document.body.classList.add('with-actionbar');
         bindTopbar();
         const rb = $('[data-replay]'); if (rb) rb.onclick = () => setDoneStage('finale');
-        drawBoard($('[data-board]'), rooms, game, roomId);
+        drawClosed($('[data-board]'), rooms, game, roomId);
         return;
       }
       const headline = sc.finished ? 'Case cracked!' : 'Time\'s up, agents';
@@ -766,7 +766,7 @@
         if (sub) sub.innerHTML = (sc.pen ? '<span class="pen">+' + fmt(sc.pen) + ' hints</span>' : '') + (sc.pen && sc.cred ? '&nbsp;&nbsp;' : '') + (sc.cred ? '<span class="cred">−' + fmt(sc.cred) + ' credit</span>' : '') + (sc.done ? '&nbsp;&nbsp;stopped' : '');
       }
       const bd = $('[data-board]');
-      if (bd && now - lastBoard > 1000) { lastBoard = now; drawBoard(bd, rooms, game, roomId); }
+      if (bd && now - lastBoard > 1000) { lastBoard = now; drawClosed(bd, rooms, game, roomId); }
       const cd = $('[data-countdown]');
       if (cd && game && game.startAt) cd.textContent = Math.max(1, Math.ceil((game.startAt - now) / 1000));
       const paused = roomId && game && game.status === 'paused' && currentMode() === 'play';
@@ -812,6 +812,40 @@
       '<p class="board-note">Team score is the average final time of all six homerooms, lowest wins. Rooms still playing count their current time until they finish. Any time over ' + G.capMinutes + ':00 counts as ' + G.capMinutes + ':00.</p></div>';
   }
 
+  function gameOver(rooms, game, now) {
+    if (!isStarted(game, now)) return false;
+    return G.homerooms.every(h => roomScore((rooms || {})[h.room], game, now).done);
+  }
+  const standingsRevealed = (rooms, game, now) => !!(game && game.revealed) || gameOver(rooms, game, now);
+  function drawWaiting(el, rooms, game, myRoom) {
+    const now = DB.now();
+    const sc = roomScore((rooms || {})[myRoom], game, now);
+    const done = G.homerooms.filter(h => roomScore((rooms || {})[h.room], game, now).done).length;
+    const html = '<div class="center-screen" style="min-height:60vh"><div style="width:min(900px,100%);text-align:center">' +
+      '<div class="mark">Case closed</div>' +
+      '<p style="font-size:1.3em;margin:.4em 0 1.2em">Your final time: <strong style="color:var(--tinsel)">' + fmt(sc.score) + '</strong></p>' +
+      '<div class="panel" style="display:inline-block;padding:1rem 1.6rem"><div class="result-grid" style="margin:0;grid-template-columns:1fr"><div><div class="num">' + done + ' of ' + G.homerooms.length + '</div><div class="muted small">homerooms finished</div></div></div></div>' +
+      '<p class="muted" style="margin-top:1.2em">The Falcon team standings will appear on this screen when the game ends.</p></div></div>';
+    if (el.__w !== html) { el.innerHTML = html; el.__w = html; }
+  }
+  function drawClosed(el, rooms, game, myRoom) {
+    if (standingsRevealed(rooms, game, DB.now())) { el.__w = null; drawBoard(el, rooms, game, myRoom); }
+    else drawWaiting(el, rooms, game, myRoom);
+  }
+  function viewTabs(tabs, key) {
+    let cur = store.get(key) || tabs[0][0];
+    if (!tabs.some(t => t[0] === cur)) cur = tabs[0][0];
+    return { cur: () => cur, html: '<div class="view-tabs" role="tablist">' + tabs.map(([k, l]) => '<button class="btn" role="tab" data-vt="' + k + '">' + l + '</button>').join('') + '</div>',
+      bind(root, onChange) {
+        const apply = () => {
+          $$('[data-vt]', root).forEach(b => { const on = b.dataset.vt === cur; b.classList.toggle('primary', on); b.setAttribute('aria-selected', on); });
+          $$('[data-pane]', root).forEach(p => p.classList.toggle('hidden', p.dataset.pane !== cur));
+          if (onChange) onChange(cur);
+        };
+        root.addEventListener('click', e => { const b = e.target.closest('[data-vt]'); if (!b) return; cur = b.dataset.vt; store.set(key, cur); apply(); });
+        apply();
+      } };
+  }
   function winnerLine(teams) {
     const top = teams.filter(t => Math.abs(t.avg - teams[0].avg) < 1000);
     if (top.length > 1) return esc(top.map(t => t.t.name).join(' and ')) + ' are tied for first!';
@@ -832,11 +866,14 @@
   function libraryApp() {
     let game = null, rooms = {};
     const app = $('#app');
-    app.innerHTML = '<div class="lib"><div class="lib-head"><div><h1>Library check-in</h1><p class="muted" style="max-width:60ch;margin:.3em 0 0">Tap a room the moment its runners arrive. If their chain isn\'t right, tap the room again to undo, then send them back. Their clock keeps counting as if it never stopped.</p></div>' +
+    const tabs = viewTabs([['checkin', 'Check-in'], ['board', 'Leaderboard']], 'ff-lib-tab');
+    app.innerHTML = '<div class="lib-tabs-wrap">' + tabs.html + '</div><div data-pane="board"><div data-lboard></div></div><div class="lib" data-pane="checkin"><div class="lib-head"><div><h1>Library check-in</h1><p class="muted" style="max-width:60ch;margin:.3em 0 0">Tap a room the moment its runners arrive. If their chain isn\'t right, tap the room again to undo, then send them back. Their clock keeps counting as if it never stopped.</p></div>' +
       '<div class="clock-wrap"><div class="clock" data-clock>0:00</div><div class="clock-sub">Mission clock</div></div></div>' +
       '<div class="lib-grid" data-grid></div><p class="muted small" style="margin-top:1.5rem">Backup: if this screen stops working, write down each room and the clock time on the paper log.</p></div>';
     const grid = $('[data-grid]');
     let lastSig = '';
+    const drawLB = () => { if (tabs.cur() === 'board') drawBoard($('[data-lboard]'), rooms, game, null); };
+    tabs.bind(app, drawLB);
     function draw() {
       const now = DB.now(), started = isStarted(game, now);
       const sig = JSON.stringify(Object.fromEntries(Object.entries(rooms).map(([k, r]) => [k, r && r.finish]))) + started;
@@ -871,6 +908,7 @@
     DB.on('rooms', v => { rooms = v || {}; draw(); });
     setInterval(() => {
       draw();
+      drawLB();
       const c = $('[data-clock]'); if (c) c.textContent = fmt(isStarted(game, DB.now()) ? Math.min(CAP, gameElapsed(game, DB.now())) : 0);
     }, 500);
   }
@@ -884,7 +922,14 @@
     app.innerHTML = '<div class="ctl"><div class="ctl-head"><div><h1>' + esc(G.title) + ': control</h1><div class="muted" data-gstatus></div></div>' +
       '<div class="clock-wrap"><div class="clock" data-clock>0:00</div><div class="clock-sub">Mission clock</div></div>' +
       '<div class="ctl-actions" data-actions></div></div>' +
-      '<div class="stats" data-stats></div><div class="ctl-grid"><div data-teams></div><div class="log"><h2>Activity</h2><div data-log></div></div></div></div>';
+      '<div data-tabs></div>' +
+      '<div data-pane="rooms"><div class="stats" data-stats></div><div class="ctl-grid"><div data-teams></div><div class="log"><h2>Activity</h2><div data-log></div></div></div></div>' +
+      '<div data-pane="board"><div data-cboard></div></div></div>';
+    const tabs = viewTabs([['rooms', 'Rooms'], ['board', 'Leaderboard']], 'ff-ctl-tab');
+    $('[data-tabs]').innerHTML = tabs.html;
+    const drawCB = () => { if (tabs.cur() === 'board') drawBoard($('[data-cboard]'), rooms, game, null); };
+    tabs.bind(app, drawCB);
+    setInterval(drawCB, 1000);
 
     function draw() {
       const now = DB.now();
@@ -898,10 +943,8 @@
         (status === 'lobby' ? '<button class="btn primary big" data-a="start">Start all rooms</button>' : '') +
         (status === 'running' ? '<button class="btn big" data-a="pause">Pause all</button>' : '') +
         (status === 'paused' ? '<button class="btn primary big" data-a="resume">Resume all</button>' : '') +
-        '<a class="btn" href="#builder">Game builder</a>' +
-        '<a class="btn" href="?preview" target="_blank" rel="noopener">Preview</a>' +
-        '<a class="btn" href="#board" target="_blank" rel="noopener">Open leaderboard</a>' +
-        '<a class="btn" href="#library" target="_blank" rel="noopener">Library screen</a>' +
+        (status === 'running' || status === 'paused' ? (game.revealed ? '<button class="btn" data-a="hide">Hide standings from classrooms</button>' : '<button class="btn" data-a="reveal">Show standings in classrooms</button>') : '') +
+        '<a class="btn" href="#home">Home</a>' +
         '<button class="btn danger" data-a="reset">Reset game</button>';
 
       const list = G.homerooms;
@@ -961,6 +1004,11 @@
           DB.update('game', { status: 'paused', pausedAt: now }); log('Game paused');
         } else if (a.dataset.a === 'resume') {
           DB.update('game', { status: 'running', pausedTotal: (game.pausedTotal || 0) + (now - game.pausedAt), pausedAt: null }); log('Game resumed');
+        } else if (a.dataset.a === 'reveal') {
+          if (!await confirmBox({ title: 'Show standings in classrooms?', text: 'Classrooms that have finished will see the full leaderboard now, before every room is done. Standings appear on their own when the game ends.', ok: 'Show standings' })) return;
+          DB.update('game', { revealed: true }); log('Standings shown in classrooms');
+        } else if (a.dataset.a === 'hide') {
+          DB.update('game', { revealed: null }); log('Standings hidden from classrooms');
         } else if (a.dataset.a === 'reset') {
           const v = await promptBox({ title: 'Reset the whole game?', text: 'This clears every room\'s progress, times, hints and the activity log. Check-ins are kept. Type RESET to confirm.', fields: [{ label: 'Confirm', placeholder: 'RESET' }], ok: 'Reset game' });
           if (!v || v[0].toUpperCase() !== 'RESET') return;
@@ -1104,7 +1152,7 @@
     /* ---- shell ---- */
     app.innerHTML = '<div class="bld"><header class="bld-head"><div><h1>Game builder</h1><div class="bld-status" data-status></div></div>' +
       '<nav class="bld-tabs" role="tablist">' + [['steps', 'Steps'], ['sheet', 'Run sheet'], ['settings', 'Settings']].map(([k, l]) => '<button class="btn" role="tab" data-tab="' + k + '">' + l + '</button>').join('') + '</nav>' +
-      '<div class="bld-links"><a class="btn primary" href="?preview" target="_blank" rel="noopener">Play the full preview</a><a class="btn" href="#control">Control panel</a></div></header>' +
+      '<div class="bld-links"><a class="btn primary" href="?preview" target="_blank" rel="noopener">Play the full preview</a><a class="btn" href="#home">Home</a></div></header>' +
       '<div data-body></div></div>';
     $$('[data-tab]').forEach(b => b.onclick = () => { tab = b.dataset.tab; drawTab(); });
     drawStatus();
@@ -1383,6 +1431,51 @@
   }
 
   /* =====================================================================
+     HOME  (#home): links to every screen
+     ===================================================================== */
+  function homeApp() {
+    const base = location.origin + location.pathname;
+    const app = $('#app');
+    const P = G.pins;
+    const sections = [
+      { title: 'Game day', note: 'The real game. Each card says who gets the link.', items: [
+        ['Teacher screen', '', 'Projected in every classroom. Teachers check in, enter codewords, use hints and play videos.', 'Homeroom teachers', P.teacher],
+        ['Library check-in', '#library', 'Mrs. Vu stops each room\'s clock. Includes a Leaderboard tab.', 'Mrs. Vu', P.library],
+        ['Control panel', '#control', 'Start, pause and reset the game, watch every room, and see the leaderboard.', 'You', P.control]
+      ] },
+      { title: 'Build and test', note: 'Only for you. Nothing here touches the real game.', items: [
+        ['Game builder', '#builder', 'Edit steps, codewords, hints and video links. Run sheet and PINs are in its tabs.', 'You', P.control],
+        ['Full preview', '?preview', 'Play the whole game alone on this computer, with test tools.', 'You', P.control]
+      ] },
+      { title: 'Practice game', note: 'A separate copy for testing with other teachers. Reset it from its control panel when you\'re done.', items: [
+        ['Practice teacher screen', '?practice', 'Same as the teacher screen, with practice data.', 'Test teachers', P.teacher],
+        ['Practice control panel', '?practice#control', 'Start and reset the practice game.', 'You', P.control],
+        ['Practice library check-in', '?practice#library', 'Test the library check-in.', 'You or Mrs. Vu', P.library]
+      ] }
+    ];
+    app.innerHTML = '<div class="hub"><header class="hub-head"><div><h1>' + esc(G.title) + '</h1><p class="muted" style="margin:.3em 0 0">Every screen in one place. Links open in a new tab.</p></div></header>' +
+      sections.map(sec => '<section class="hub-sec"><h2>' + esc(sec.title) + '</h2><p class="muted">' + esc(sec.note) + '</p><div class="hub-grid">' +
+        sec.items.map(([name, suffix, what, who, pin]) => {
+          const url = base + suffix;
+          return '<div class="hub-card"><h3>' + esc(name) + '</h3><p>' + esc(what) + '</p>' +
+            '<dl><div><dt>For</dt><dd>' + esc(who) + '</dd></div><div><dt>PIN</dt><dd><strong>' + esc(pin) + '</strong></dd></div></dl>' +
+            '<div class="hub-url">' + esc(url) + '</div>' +
+            '<div class="hub-btns"><a class="btn primary sm" href="' + esc(url) + '" target="_blank" rel="noopener">Open</a><button class="btn sm" data-copy="' + esc(url) + '">Copy link</button></div></div>';
+        }).join('') + '</div></section>').join('') + '</div>';
+    app.addEventListener('click', async e => {
+      const b = e.target.closest('[data-copy]'); if (!b) return;
+      const url = b.dataset.copy;
+      let ok = false;
+      try { await navigator.clipboard.writeText(url); ok = true; } catch (err) {
+        const t = document.createElement('textarea'); t.value = url; document.body.appendChild(t); t.select();
+        try { ok = document.execCommand('copy'); } catch (e2) { } t.remove();
+      }
+      b.textContent = ok ? 'Copied' : 'Copy failed';
+      setTimeout(() => { b.textContent = 'Copy link'; }, 1500);
+    });
+  }
+
+  /* =====================================================================
      BOOT
      ===================================================================== */
   let DB, CDB;
@@ -1415,7 +1508,8 @@
   }).then(() => {
     const route = location.hash.replace('#', '').toLowerCase();
     modeBanner();
-    if (route === 'control') pinGate('ff-cpin', G.pins.control, 'Control panel', controlApp);
+    if (route === 'home') pinGate('ff-cpin', G.pins.control, 'Home', homeApp);
+    else if (route === 'control') pinGate('ff-cpin', G.pins.control, 'Control panel', controlApp);
     else if (route === 'builder') pinGate('ff-cpin', G.pins.control, 'Game builder', builderApp);
     else if (route === 'library') pinGate('ff-lpin', G.pins.library, 'Library check-in', libraryApp);
     else if (route === 'board') boardApp();

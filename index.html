@@ -328,6 +328,25 @@ label{display:block;font-weight:700;margin:0 0 .35em}
   .issues{border-color:#999}
   .warn-txt{color:#a15c00}
 }
+
+/* ---------- view tabs, hub ---------- */
+.view-tabs{display:flex;gap:.5rem;flex-wrap:wrap;margin:0 0 1rem}
+.lib-tabs-wrap{max-width:1500px;margin:0 auto;padding:1rem 3vw 0}
+.hub{max-width:1300px;margin:0 auto;padding:2rem 4vw 4rem;font-size:clamp(15px,1.05vw,18px)}
+.hub-head{border-bottom:1px solid var(--line);padding-bottom:1rem;margin-bottom:1.5rem}
+.hub-head h1{font-size:2.8em}
+.hub-sec{margin-bottom:2rem}
+.hub-sec h2{font-size:1.9em;margin-bottom:.2rem}
+.hub-sec>p{margin:0 0 .9rem}
+.hub-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:1rem}
+.hub-card{background:var(--night-2);border:1px solid var(--line);border-radius:16px;padding:1.1rem 1.2rem;display:flex;flex-direction:column;gap:.6rem}
+.hub-card h3{font-size:1.6em}
+.hub-card p{margin:0;color:var(--dim)}
+.hub-card dl{margin:0;display:flex;gap:1.6rem}
+.hub-card dt{font-size:.8em;color:var(--dim)}
+.hub-card dd{margin:0}
+.hub-url{font-size:.8em;color:var(--ice);word-break:break-all;background:rgba(0,0,0,.25);border-radius:8px;padding:.4em .6em}
+.hub-btns{display:flex;gap:.5rem;margin-top:auto}
 @media (max-width:760px){
   .topbar{grid-template-columns:1fr auto}
   .topbar .status{display:none}
