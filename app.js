@@ -319,6 +319,7 @@
      ===================================================================== */
   function teacherApp() {
     let game = null, rooms = {}, room = null, roomId = store.get('ff-room-' + ROOT), connected = true;
+    let timerLayer = null, timerInt = null, timerState = null; // { id, remaining, status, last }
     let unsubRoom = null, viewKey = '', videoEnded = false, videoMode = '', hb = null, checkRunning = false;
     const app = $('#app');
 
@@ -468,6 +469,7 @@
       viewKey = k;
       const m = currentMode();
       document.body.classList.toggle('with-actionbar', m === 'play');
+      if (!(m === 'play' && STEPS[stepOf(room)] && STEPS[stepOf(room)].type === 'info')) { closeTimerLayer(); timerState = null; }
       if (m !== 'play' && !(m === 'done' && doneState().stage === 'finale')) destroyPlayer();
       if (m === 'pick') return renderPick();
       if (m === 'kicked' || m === 'released') return renderKicked(m === 'released');
@@ -579,6 +581,7 @@
     function renderStep() {
       const i = stepOf(room), st = STEPS[i];
       if (st.type === 'video') return renderVideoStep(i, st);
+      if (st.type === 'info') return renderInfoStep(i, st);
       const hintsAvail = (st.hints || []).filter(h => h && h.text).length;
       const used = (room && room.progress && room.progress.hints && room.progress.hints[st.id]) || 0;
       const prevIsVideo = i > 0 && STEPS[i - 1].type === 'video';
@@ -595,6 +598,59 @@
       const hb = $('[data-hints]'); if (hb) hb.onclick = () => openHints(i);
       const cb = $('[data-code]'); if (cb) cb.onclick = () => openCode(i);
       const rb = $('[data-replay]'); if (rb) rb.onclick = () => writeProgress({ step: i - 1 });
+    }
+
+    /* ---- instruction slide with optional countdown ---- */
+    function renderInfoStep(i, st) {
+      const secs = Math.max(0, Math.round(Number(st.timerSeconds) || 0));
+      if (!timerState || timerState.id !== st.id) timerState = { id: st.id, remaining: secs * 1000, status: 'idle', last: 0 };
+      const prevIsVideo = i > 0 && STEPS[i - 1].type === 'video';
+      app.innerHTML = topbarHTML() + '<main class="stage"><h1>' + esc(st.title) + '</h1><div class="mission-body">' + (st.body || '') + '</div></main>' +
+        '<div class="actionbar"><div class="left">' + (prevIsVideo ? '<button class="btn ghost" data-replay>Replay the video</button>' : '') + '</div>' +
+        '<div class="right" data-infoact></div></div>';
+      bindTopbar();
+      const rb = $('[data-replay]'); if (rb) rb.onclick = () => writeProgress({ step: i - 1 });
+      drawInfoActions(i, st, secs);
+    }
+    function infoNext(i) { closeTimerLayer(); timerState = null; writeProgress({ step: i + 1, stepAt: DB.now() }); }
+    function drawInfoActions(i, st, secs) {
+      const box = $('[data-infoact]'); if (!box) return;
+      if (!secs || timerState.status === 'done') {
+        box.innerHTML = '<button class="btn primary big" data-next>Continue</button>';
+      } else {
+        box.innerHTML = '<button class="btn ghost" data-skip>Skip timer</button><button class="btn primary big" data-start>Start the ' + secs + '-second timer</button>';
+      }
+      const n = $('[data-next]', box); if (n) n.onclick = () => infoNext(i);
+      const sk = $('[data-skip]', box); if (sk) sk.onclick = async () => {
+        if (await confirmBox({ title: 'Skip the timer?', text: 'Go straight to the next step without running the timer.', ok: 'Skip timer' })) infoNext(i);
+      };
+      const go = $('[data-start]', box); if (go) go.onclick = () => { timerState.status = 'running'; timerState.last = Date.now(); openTimerLayer(i, st, secs); };
+    }
+    function closeTimerLayer() { clearInterval(timerInt); timerInt = null; if (timerLayer) { timerLayer.remove(); timerLayer = null; } }
+    function openTimerLayer(i, st, secs) {
+      closeTimerLayer();
+      timerLayer = document.createElement('div');
+      timerLayer.className = 'timer-layer';
+      timerLayer.innerHTML = '<div style="text-align:center"><div class="timer-label">' + esc(st.title) + '</div><div class="timer-num" data-tnum></div><div data-tdone></div></div>';
+      document.body.appendChild(timerLayer);
+      const num = $('[data-tnum]', timerLayer), done = $('[data-tdone]', timerLayer);
+      const paint = () => {
+        const now = Date.now();
+        const paused = game && game.status === 'paused';
+        if (timerState.status === 'running' && !paused) timerState.remaining -= now - timerState.last;
+        timerState.last = now;
+        if (timerState.status === 'running' && timerState.remaining <= 0) {
+          timerState.remaining = 0; timerState.status = 'done';
+          num.textContent = 'Freeze!'; num.classList.add('timer-freeze');
+          done.innerHTML = '<button class="btn primary big" data-tnext>Continue</button>';
+          $('[data-tnext]', done).onclick = () => infoNext(i);
+          drawInfoActions(i, st, secs);
+          clearInterval(timerInt); timerInt = null;
+          return;
+        }
+        if (timerState.status === 'running') num.textContent = Math.ceil(timerState.remaining / 1000);
+      };
+      paint(); timerInt = setInterval(paint, 100);
     }
 
     function renderVideoStep(i, st, isFinale) {
@@ -1169,7 +1225,7 @@
     function drawSteps() {
       previewSrc = '';
       $('[data-body]').innerHTML = '<div class="bld-steps"><aside class="bld-list"><ol data-list></ol>' +
-        '<div class="bld-add"><button class="btn sm" data-add="video">Add video</button><button class="btn sm" data-add="mission">Add mission</button></div>' +
+        '<div class="bld-add"><button class="btn sm" data-add="video">Add video</button><button class="btn sm" data-add="mission">Add mission</button><button class="btn sm" data-add="info">Add instructions</button></div>' +
         '<p class="muted small">New steps go right after the selected one.</p></aside>' +
         '<section class="bld-editor" data-editor></section>' +
         '<section class="bld-preview"><div class="pv-frame" data-frame><iframe title="Step preview" data-iframe></iframe></div>' +
@@ -1188,6 +1244,7 @@
     function stepMeta(st) {
       if (st.type === 'video') return st.youtubeId ? 'Video added' : '<span class="warn-txt">No video yet</span>';
       if (st.type === 'final') return 'Ends at library check-in';
+      if (st.type === 'info') return Number(st.timerSeconds) > 0 ? st.timerSeconds + '-second timer, no codeword' : 'Continue button, no codeword';
       const a = (st.code && st.code.answers) || [];
       const h = (st.hints || []).filter(x => x && x.text).length;
       return (a.length ? 'Code: ' + esc(a[0]) : '<span class="warn-txt">No codeword</span>') + (h ? ', ' + h + ' hint' + (h > 1 ? 's' : '') : '');
@@ -1195,7 +1252,7 @@
     function drawList() {
       $('[data-list]').innerHTML = draft.steps.map((st, i) =>
         '<li><button class="bld-item' + (i === sel ? ' on' : '') + (st.type === 'video' ? ' vid' : '') + '" data-sel="' + i + '">' +
-        '<span class="bld-kind">' + (st.type === 'video' ? 'Video' : 'Mission') + '</span>' +
+        '<span class="bld-kind">' + (st.type === 'video' ? 'Video' : st.type === 'info' ? 'Instructions' : 'Mission') + '</span>' +
         '<span class="bld-name">' + esc(st.label || st.title || 'Untitled') + '</span><span class="bld-meta">' + stepMeta(st) + '</span></button></li>').join('');
       $$('[data-sel]').forEach(b => b.onclick = () => { sel = Number(b.dataset.sel); drawList(); drawEditor(); updatePreview(); });
     }
@@ -1206,6 +1263,8 @@
       const id = 's' + newId();
       const st = kind === 'video'
         ? { id, type: 'video', label: 'New video', title: 'New video', youtubeId: '', recap: '' }
+        : kind === 'info'
+        ? { id, type: 'info', label: 'New instructions', title: 'New instructions', body: '<p>Write the instructions here.</p>', timerSeconds: 0 }
         : { id, type: 'mission', label: 'New mission', title: 'New mission', body: '<p>Write the instructions here.</p>', code: { answers: [] }, hints: [] };
       draft.steps.splice(at, 0, st);
       sel = at; save(); drawList(); drawEditor(); updatePreview();
@@ -1264,13 +1323,17 @@
           '<button class="btn sm" data-cmd="normal">Plain text</button></div>' +
           '<div class="rte mission-body" contenteditable="true" data-rte>' + (st.body || '') + '</div>' +
           '<p class="help">Pasted text comes in plain. Use the buttons to format it.</p></div>';
+        if (st.type === 'info') {
+          h += '<div class="bld-section"><h3>Timer</h3>' +
+            field('Timer length in seconds (optional)', 'timer', Number(st.timerSeconds) > 0 ? String(st.timerSeconds) : '', { ph: 'e.g. 20', help: 'Adds a "Start timer" button and a full-screen countdown. When it ends, the teacher presses Continue. Leave blank for just a Continue button. No codeword either way.' }) + '</div>';
+        }
         if (st.type === 'mission') {
           h += '<div class="bld-section"><h3>Codeword</h3>' +
             field('Accepted answers, one per line', 'answers', ((st.code && st.code.answers) || []).join('\n'), { area: true, rows: 3, help: 'Capitalization, spaces and punctuation don\'t matter. Add a line for any other spelling you\'ll accept.' }) +
             field('Sentence starter (optional)', 'prefix', st.code && st.code.prefix, { ph: 'e.g. Professor Frost is', help: 'Shown above the codeword box. Teachers can type just the answer or the whole sentence.' }) +
             '<div class="bld-field"><label for="f-test">Test a codeword</label><input id="f-test" type="text" data-test placeholder="Type what a teacher might enter"><p class="help" data-testres></p></div></div>';
         }
-        h += '<div class="bld-section"><h3>Hints</h3><p class="help">Hints unlock in order. Leave minutes blank to use the default (' + esc(draft.settings.defaultHintPenaltyMinutes) + ' min).</p><div data-hints></div><button class="btn sm" data-addhint>Add a hint</button></div>';
+        if (st.type !== 'info') h += '<div class="bld-section"><h3>Hints</h3><p class="help">Hints unlock in order. Leave minutes blank to use the default (' + esc(draft.settings.defaultHintPenaltyMinutes) + ' min).</p><div data-hints></div><button class="btn sm" data-addhint>Add a hint</button></div>';
       }
       ed.innerHTML = h;
 
@@ -1282,13 +1345,14 @@
       if (rte) setupRTE(rte, st);
       const test = $('[data-test]', ed);
       if (test) test.addEventListener('input', () => drawTest(st));
-      if (st.type !== 'video') { drawHints(st); $('[data-addhint]', ed).onclick = () => { st.hints = st.hints || []; st.hints.push({ text: '' }); save(); drawHints(st); drawList(); const t = $$('[data-hint-text]', ed).pop(); if (t) t.focus(); }; }
+      if (st.type === 'mission' || st.type === 'final') { drawHints(st); $('[data-addhint]', ed).onclick = () => { st.hints = st.hints || []; st.hints.push({ text: '' }); save(); drawHints(st); drawList(); const t = $$('[data-hint-text]', ed).pop(); if (t) t.focus(); }; }
     }
     function onField(st, inp) {
       const k = inp.dataset.f, v = inp.value;
       if (k === 'label') { st.label = v; $('.bld-ed-head h2').textContent = v || 'Untitled'; }
       else if (k === 'title') st.title = v;
       else if (k === 'recap') st.recap = v;
+      else if (k === 'timer') { const n = Math.round(Number(v)); st.timerSeconds = v.trim() && n > 0 ? Math.min(n, 600) : 0; }
       else if (k === 'youtube') { const id = ytId(v); if (!v.trim()) st.youtubeId = ''; else if (id) st.youtubeId = id; drawYT(st, v.trim() && !id); }
       else if (k === 'answers') { st.code = st.code || {}; st.code.answers = v.split('\n').map(x => x.trim()).filter(Boolean); drawTest(st); }
       else if (k === 'prefix') { st.code = st.code || {}; st.code.prefix = v.trim(); drawTest(st); }
@@ -1387,10 +1451,10 @@
       });
       const rows = draft.steps.map((st, i) => {
         const hs = (st.hints || []).filter(h => h && h.text);
-        const hintTxt = st.type === 'video' ? '' : (hs.length ? hs.map((h, n) => (n + 1) + '. ' + esc(h.text) + ' <span class="muted">(+' + esc(h.penaltyMinutes != null ? h.penaltyMinutes : draft.settings.defaultHintPenaltyMinutes) + ' min)</span>').join('<br>') : '<span class="muted">None</span>');
+        const hintTxt = st.type === 'video' || st.type === 'info' ? '' : (hs.length ? hs.map((h, n) => (n + 1) + '. ' + esc(h.text) + ' <span class="muted">(+' + esc(h.penaltyMinutes != null ? h.penaltyMinutes : draft.settings.defaultHintPenaltyMinutes) + ' min)</span>').join('<br>') : '<span class="muted">None</span>');
         const code = st.type === 'mission' ? (((st.code && st.code.answers) || []).length ? (st.code.prefix ? '<span class="muted">' + esc(st.code.prefix) + '…</span> ' : '') + '<strong>' + esc(st.code.answers[0]) + '</strong>' + (st.code.answers.length > 1 ? '<br><span class="muted">also: ' + esc(st.code.answers.slice(1).join(', ')) + '</span>' : '') : '<span class="warn-txt">Missing</span>')
-          : st.type === 'final' ? 'Library check-in' : '';
-        const what = st.type === 'video' ? (st.youtubeId ? 'Video' : 'Video <span class="warn-txt">(not added)</span>') : 'Mission';
+          : st.type === 'final' ? 'Library check-in' : st.type === 'info' ? '<span class="muted">' + (Number(st.timerSeconds) > 0 ? st.timerSeconds + '-second timer, then Continue' : 'Continue') + '</span>' : '';
+        const what = st.type === 'video' ? (st.youtubeId ? 'Video' : 'Video <span class="warn-txt">(not added)</span>') : st.type === 'info' ? 'Instructions' : 'Mission';
         return '<tr><td>' + (i + 1) + '</td><td>' + what + '</td><td><strong>' + esc(st.label) + '</strong><br><span class="muted">' + esc(st.title) + '</span></td><td>' + code + '</td><td>' + hintTxt + '</td></tr>';
       }).join('');
       $('[data-body]').innerHTML = '<div class="bld-sheet"><div class="bld-sheet-head"><div><h2>Run sheet</h2><p class="muted">Every step in order with its codeword and hints. Print it for yourself and the ASB helpers. Keep it away from students.</p></div><button class="btn primary" data-print>Print</button></div>' +

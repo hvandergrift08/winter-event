@@ -347,6 +347,12 @@ label{display:block;font-weight:700;margin:0 0 .35em}
 .hub-card dd{margin:0}
 .hub-url{font-size:.8em;color:var(--ice);word-break:break-all;background:rgba(0,0,0,.25);border-radius:8px;padding:.4em .6em}
 .hub-btns{display:flex;gap:.5rem;margin-top:auto}
+
+/* ---------- instruction-slide timer ---------- */
+.timer-layer{position:fixed;inset:0;z-index:48;background:rgba(3,9,30,.96);display:grid;place-items:center;padding:4vh 4vw}
+.timer-label{font-family:var(--display);font-weight:800;font-size:clamp(2rem,4vw,4rem);color:var(--ice);margin-bottom:.2em}
+.timer-num{font-family:var(--display);font-weight:900;font-size:min(48vh,40vw);line-height:1;font-variant-numeric:tabular-nums;color:var(--frost);text-shadow:0 0 60px rgba(143,208,255,.5)}
+.timer-num.timer-freeze{font-size:min(30vh,22vw);color:var(--tinsel)}
 @media (max-width:760px){
   .topbar{grid-template-columns:1fr auto}
   .topbar .status{display:none}
