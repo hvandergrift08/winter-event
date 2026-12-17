@@ -655,7 +655,7 @@
       const hintsAvail = (st.hints || []).filter(h => h && h.text).length;
       const used = (room && room.progress && room.progress.hints && room.progress.hints[st.id]) || 0;
       const prevIsVideo = i > 0 && STEPS[i - 1].type === 'video';
-      app.innerHTML = topbarHTML() + '<main class="stage"><h1>' + esc(st.title) + '</h1><div class="mission-body">' + st.body + '</div></main>' +
+      app.innerHTML = topbarHTML() + slideHTML(st) +
         '<div class="actionbar"><div class="left">' +
         '<button class="btn big" data-hints>' + (hintsAvail ? 'Get a hint' + (used ? ' (' + used + ' of ' + hintsAvail + ' used)' : '') : 'Hints') + '</button>' +
         (prevIsVideo ? '<button class="btn ghost" data-replay>Replay the video</button>' : '') +
@@ -670,12 +670,21 @@
       const rb = $('[data-replay]'); if (rb) rb.onclick = () => writeProgress({ step: i - 1 });
     }
 
+    // Title + instructions, plus an optional small how-to video beside them.
+    function slideHTML(st) {
+      const text = '<h1>' + esc(st.title) + '</h1><div class="mission-body">' + (st.body || '') + '</div>';
+      if (!st.howtoId) return '<main class="stage">' + text + '</main>';
+      return '<main class="stage"><div class="slide-cols"><div class="slide-text">' + text + '</div>' +
+        '<aside class="howto"><div class="howto-label">How-to video</div><div class="howto-frame">' +
+        '<iframe src="https://www.youtube.com/embed/' + encodeURIComponent(st.howtoId) + '?rel=0&amp;playsinline=1" title="How-to video: ' + esc(st.title) + '" allow="encrypted-media; fullscreen; picture-in-picture" allowfullscreen></iframe>' +
+        '</div><div class="howto-help">Optional. Press the full-screen button on the video to make it bigger.</div></aside></div></main>';
+    }
     /* ---- instruction slide with optional countdown ---- */
     function renderInfoStep(i, st) {
       const secs = Math.max(0, Math.round(Number(st.timerSeconds) || 0));
       if (!timerState || timerState.id !== st.id) timerState = { id: st.id, remaining: secs * 1000, status: 'idle', last: 0 };
       const prevIsVideo = i > 0 && STEPS[i - 1].type === 'video';
-      app.innerHTML = topbarHTML() + '<main class="stage"><h1>' + esc(st.title) + '</h1><div class="mission-body">' + (st.body || '') + '</div></main>' +
+      app.innerHTML = topbarHTML() + slideHTML(st) +
         '<div class="actionbar"><div class="left">' + (prevIsVideo ? '<button class="btn ghost" data-replay>Replay the video</button>' : '') + '</div>' +
         '<div class="right" data-infoact></div></div>';
       bindTopbar();
@@ -1486,6 +1495,9 @@
           '<button class="btn sm" data-cmd="normal">Plain text</button></div>' +
           '<div class="rte mission-body" contenteditable="true" data-rte>' + (st.body || '') + '</div>' +
           '<p class="help">Pasted text comes in plain. Use the buttons to format it.</p></div>';
+        h += '<div class="bld-section"><h3>How-to video (optional)</h3>' +
+          field('YouTube link', 'howto', st.howtoId ? 'https://www.youtube.com/watch?v=' + st.howtoId : '', { ph: 'Paste a video link, or leave blank', help: 'Shows as a small video beside the instructions. Teachers can play it or ignore it. Upload as Unlisted with "Allow embedding" on.' }) +
+          '<div data-howto></div></div>';
         if (st.type === 'info') {
           h += '<div class="bld-section"><h3>Timer</h3>' +
             field('Timer length in seconds (optional)', 'timer', Number(st.timerSeconds) > 0 ? String(st.timerSeconds) : '', { ph: 'e.g. 20', help: 'Adds a "Start timer" button and a full-screen countdown. When it ends, the teacher presses Continue. Leave blank for just a Continue button. No codeword either way.' }) + '</div>';
@@ -1504,6 +1516,7 @@
       const del = $('[data-del]', ed); if (del) del.onclick = deleteStep;
       $$('[data-f]', ed).forEach(inp => inp.addEventListener('input', () => onField(st, inp)));
       if (st.type === 'video') drawYT(st);
+      else drawHowto(st);
       const rte = $('[data-rte]', ed);
       if (rte) setupRTE(rte, st);
       const test = $('[data-test]', ed);
@@ -1517,6 +1530,7 @@
       else if (k === 'recap') st.recap = v;
       else if (k === 'timer') { const n = Math.round(Number(v)); st.timerSeconds = v.trim() && n > 0 ? Math.min(n, 600) : 0; }
       else if (k === 'youtube') { const id = ytId(v); if (!v.trim()) st.youtubeId = ''; else if (id) st.youtubeId = id; drawYT(st, v.trim() && !id); }
+      else if (k === 'howto') { const id = ytId(v); if (!v.trim()) st.howtoId = ''; else if (id) st.howtoId = id; drawHowto(st, v.trim() && !id); }
       else if (k === 'answers') { st.code = st.code || {}; st.code.answers = v.split('\n').map(x => x.trim()).filter(Boolean); drawTest(st); }
       else if (k === 'prefix') { st.code = st.code || {}; st.code.prefix = v.trim(); drawTest(st); }
       save(); drawList();
@@ -1526,6 +1540,12 @@
       el.innerHTML = bad ? '<p class="help warn-txt">That doesn\'t look like a YouTube link. Copy the address from the video page or the Share button.</p>'
         : st.youtubeId ? '<div class="yt-thumb"><img alt="" src="https://i.ytimg.com/vi/' + encodeURIComponent(st.youtubeId) + '/mqdefault.jpg"><span class="help">Video ID ' + esc(st.youtubeId) + '</span></div>'
         : '<p class="help">No video yet. The recap will show in its place.</p>';
+    }
+    function drawHowto(st, bad) {
+      const el = $('[data-howto]'); if (!el) return;
+      el.innerHTML = bad ? '<p class="help warn-txt">That doesn\'t look like a YouTube link. Copy the address from the video page or the Share button.</p>'
+        : st.howtoId ? '<div class="yt-thumb"><img alt="" src="https://i.ytimg.com/vi/' + encodeURIComponent(st.howtoId) + '/mqdefault.jpg"><span class="help">Clear the link to remove the video.</span></div>'
+        : '';
     }
     function drawTest(st) {
       const t = $('[data-test]'), r = $('[data-testres]'); if (!t || !r) return;

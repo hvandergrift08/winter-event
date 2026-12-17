@@ -375,6 +375,15 @@ label{display:block;font-weight:700;margin:0 0 .35em}
 .alert-text{margin-top:.2rem}
 .alert-btns{display:flex;flex-wrap:wrap;gap:.4rem}
 .card.needs-help{box-shadow:0 0 0 3px var(--stamp) inset}
+
+/* ---------- optional how-to video beside instructions ---------- */
+.slide-cols{display:grid;grid-template-columns:minmax(0,1fr) minmax(260px,32%);gap:3vw;align-items:start}
+.howto{position:sticky;top:7rem;background:var(--night-2);border:1px solid var(--line);border-radius:14px;padding:.8rem}
+.howto-label{font-weight:700;font-size:.8em;color:var(--ice);margin-bottom:.5rem}
+.howto-frame{position:relative;aspect-ratio:16/9;border-radius:10px;overflow:hidden;background:#000}
+.howto-frame iframe{position:absolute;inset:0;width:100%;height:100%;border:0}
+.howto-help{font-size:.65em;color:var(--dim);margin-top:.5rem}
+@media (max-width:900px){.slide-cols{grid-template-columns:1fr}.howto{position:static}}
 @media (max-width:760px){
   .topbar{grid-template-columns:1fr auto}
   .topbar .status{display:none}
