@@ -37,7 +37,7 @@ window.GAME = {
     { room: "14", teacher: "Hughes",    team: "lanner" },
     { room: "18", teacher: "Hadden",    team: "lanner" },
     { room: "20", teacher: "Johnson",   team: "lanner" },
-    { room: "21", teacher: "Fraley",    team: "lanner" },
+    { room: "21", teacher: "Vega",    team: "lanner" },
     { room: "27", teacher: "Linsangan", team: "lanner" },
     // Bat Falcons
     { room: "5",  teacher: "Sandate",   team: "bat" },
