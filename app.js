@@ -165,7 +165,7 @@
     const pen = penaltyOf(room), cred = creditsOf(room, game, now);
     if (room && room.finish) {
       const s = room.finish.elapsed + pen - cred;
-      return { done: true, finished: true, raw: room.finish.elapsed, pen, cred, score: Math.min(CAP, Math.max(0, s)), capped: s >= CAP };
+      return { done: true, finished: true, checking: isChecking(room), raw: room.finish.elapsed, pen, cred, score: Math.min(CAP, Math.max(0, s)), capped: s >= CAP };
     }
     const el = gameElapsed(game, now);
     if (isStarted(game, now) && el >= CAP) return { done: true, finished: false, timeout: true, raw: CAP, pen, cred, score: CAP, capped: true };
@@ -176,11 +176,11 @@
     const teams = G.teams.map(t => {
       const members = G.homerooms.filter(h => h.team === t.id).map(h => ({ h, sc: roomScore(rooms[h.room], game, now), room: rooms[h.room] }));
       const avg = members.reduce((a, m) => a + m.sc.score, 0) / (members.length || 1);
-      return { t, members, avg, doneCount: members.filter(m => m.sc.done).length, finCount: members.filter(m => m.sc.finished).length };
+      return { t, members, avg, doneCount: members.filter(m => m.sc.done && !m.sc.checking).length, finCount: members.filter(m => m.sc.finished && !m.sc.checking).length };
     });
     teams.sort((a, b) => a.avg - b.avg);
     const finishers = G.homerooms.map(h => ({ h, sc: roomScore(rooms[h.room], game, now), room: rooms[h.room] }))
-      .filter(x => x.sc.done).sort((a, b) => a.sc.score - b.sc.score || a.sc.raw - b.sc.raw);
+      .filter(x => x.sc.done && !x.sc.checking).sort((a, b) => a.sc.score - b.sc.score || a.sc.raw - b.sc.raw);
     return { teams, finishers };
   }
 
@@ -261,6 +261,21 @@
     $('#pin').focus();
   }
   function log(text, room) { DB.push('log', { at: DB.now(), text, room: room || null }); }
+  // Library check-in has two stages: 'checking' (clock stopped, chain being checked) then confirmed.
+  // A finish with no status (hand-entered or older) counts as confirmed.
+  const isChecking = room => !!(room && room.finish && room.finish.status === 'checking');
+  function startCheck(id, elapsed, by) {
+    DB.update('rooms/' + id, { finish: { elapsed, by, at: DB.now(), status: 'checking' }, sentBack: null });
+    log((by === 'library' ? 'Library' : 'Control') + ' stopped the clock for ' + roomName(id) + ' at ' + fmt(elapsed) + ' (checking)', id);
+  }
+  function confirmFinish(id, by) {
+    DB.update('rooms/' + id + '/finish', { status: 'confirmed', confirmedAt: DB.now() });
+    log((by || 'Library') + ' confirmed ' + roomName(id) + '\'s finish', id);
+  }
+  function sendBack(id, by) {
+    DB.update('rooms/' + id, { finish: null, sentBack: { at: DB.now() } });
+    log((by || 'Library') + ' sent ' + roomName(id) + ' back to try again. Their clock resumed.', id);
+  }
 
   /* ---------------- YouTube helpers ---------------- */
   function whenYT(timeoutMs) {
@@ -374,7 +389,7 @@
       if (!el) { el = document.createElement('div'); el.id = 'pv-tools'; document.body.appendChild(el); force = true; }
       const i = (room && room.finish) ? FINALE_IDX : stepOf(room);
       const st = STEPS[i] || {};
-      const key = pvHidden + '|' + i + '|' + !!(room && room.finish) + '|' + JSON.stringify(st.code || '') + STEPS.length;
+      const key = pvHidden + '|' + i + '|' + !!(room && room.finish) + isChecking(room) + '|' + JSON.stringify(st.code || '') + STEPS.length;
       if (!force && key === pvKey) return;
       pvKey = key;
       if (pvHidden) { el.className = 'pv-tools mini'; el.innerHTML = '<button class="btn sm" data-pv="show">Preview tools</button>'; }
@@ -384,7 +399,7 @@
         el.innerHTML = '<div class="pv-head"><strong>Preview tools</strong><button class="btn ghost sm" data-pv="hide">Hide</button></div>' +
           '<label for="pv-step">Jump to</label><select id="pv-step" data-pv-step>' + STEPS.map((s2, n) => '<option value="' + n + '"' + (n === i ? ' selected' : '') + '>' + esc(s2.label) + '</option>').join('') + '</select>' +
           '<div class="pv-code">Codeword: <strong>' + code + '</strong></div>' +
-          '<div class="pv-btns">' + (room && room.finish ? '<button class="btn sm" data-pv="unlib">Undo library check-in</button>' : '<button class="btn sm" data-pv="lib">Simulate library check-in</button>') +
+          '<div class="pv-btns">' + (isChecking(room) ? '<button class="btn sm" data-pv="confirm">Library: confirm</button><button class="btn sm" data-pv="sendback">Library: send back</button>' : room && room.finish ? '<button class="btn sm" data-pv="unlib">Undo library check-in</button>' : '<button class="btn sm" data-pv="lib">Simulate library check-in</button>') +
           '<button class="btn sm" data-pv="timeup">Test time\'s up</button><button class="btn sm" data-pv="restart">Restart preview</button></div>';
       }
       el.onclick = async e => {
@@ -392,7 +407,9 @@
         const a = b.dataset.pv, now = DB.now();
         if (a === 'hide') pvHidden = true;
         if (a === 'show') pvHidden = false;
-        if (a === 'lib') DB.set('rooms/P/finish', { elapsed: gameElapsed(game, now), by: 'preview', at: now });
+        if (a === 'lib') DB.update('rooms/P', { finish: { elapsed: gameElapsed(game, now), by: 'preview', at: now, status: 'checking' }, sentBack: null });
+        if (a === 'confirm') DB.update('rooms/P/finish', { status: 'confirmed', confirmedAt: now });
+        if (a === 'sendback') DB.update('rooms/P', { finish: null, sentBack: { at: now } });
         if (a === 'unlib') DB.remove('rooms/P/finish');
         if (a === 'timeup') DB.update('game', { status: 'running', startAt: now - CAP - 1000, pausedTotal: 0, pausedAt: null });
         if (a === 'restart') {
@@ -448,6 +465,7 @@
       const now = DB.now();
       if (!game || !game.startAt) return 'lobby';
       if (now < game.startAt) return 'countdown';
+      if (isChecking(room)) return 'checking';
       const sc = roomScore(room, game, now);
       if (sc.done) return 'done';
       return 'play';
@@ -463,7 +481,7 @@
 
     function computeKey() {
       const m = currentMode();
-      if (m === 'pick' || m === 'kicked' || m === 'released' || m === 'countdown') return m;
+      if (m === 'pick' || m === 'kicked' || m === 'released' || m === 'countdown' || m === 'checking') return m;
       if (m === 'lobby') return m + JSON.stringify((room && room.check) || null) + connected;
       if (m === 'done') return m + doneState().stage + doneState().sig;
       const i = stepOf(room);
@@ -483,6 +501,7 @@
       if (m === 'kicked' || m === 'released') return renderKicked(m === 'released');
       if (m === 'lobby') return renderLobby();
       if (m === 'countdown') return renderCountdown();
+      if (m === 'checking') return renderChecking();
       if (m === 'done') return renderDone();
       return renderStep();
     }
@@ -552,6 +571,30 @@
           };
         }
       });
+    }
+    function renderChecking() {
+      const t = room && room.finish ? fmt(room.finish.elapsed) : '';
+      app.innerHTML = topbarHTML() + '<div class="center-screen"><div style="width:min(900px,100%);text-align:center">' +
+        '<div class="mark">Checking your chain</div>' +
+        '<p style="font-size:1.3em;margin:.5em 0 1em">Mrs. Vu is checking your runners\' work at the library. Your clock is stopped at <strong style="color:var(--tinsel)">' + t + '</strong>.</p>' +
+        '<div class="waiting" style="justify-content:center"><span class="pulse"></span>Waiting for Mrs. Vu…</div>' +
+        '<p class="muted" style="margin-top:1.4em">If the chain needs fixing, this screen will tell you and your clock will start again.</p></div></div>';
+      bindTopbar();
+    }
+    let sentBackEl = null;
+    function updateSentBack(md) {
+      const sb = roomId && md === 'play' && room && room.sentBack;
+      const key = 'ff-sentback-' + ROOT + '-' + roomId;
+      const show = sb && store.get(key) !== room.sentBack.at;
+      if (show && !sentBackEl) {
+        const at = room.sentBack.at;
+        sentBackEl = document.createElement('div'); sentBackEl.className = 'pause-layer sentback-layer';
+        sentBackEl.innerHTML = '<div style="max-width:900px;padding:0 4vw"><div class="mark" style="color:#ffb4ac">Sent back!</div>' +
+          '<p style="font-size:1.3em">Mrs. Vu found a problem with your chain. Your clock is running again. Fix it, then send your runners back to the library.</p>' +
+          '<button class="btn primary big" data-sbok>Back to work</button></div>';
+        document.body.appendChild(sentBackEl);
+        $('[data-sbok]', sentBackEl).onclick = () => { store.set(key, at); if (sentBackEl) { sentBackEl.remove(); sentBackEl = null; } };
+      } else if (!show && sentBackEl) { sentBackEl.remove(); sentBackEl = null; }
     }
     let helpPill = null, holdEl = null;
     function updateHelpUI(md) {
@@ -788,7 +831,7 @@
         return;
       }
       const headline = sc.finished ? 'Case cracked!' : 'Time\'s up, agents';
-      const sub = sc.finished ? 'Mrs. Vu checked your runners in at the library.' : 'The 70-minute mission window has closed. Your time counts as ' + fmt(CAP) + '.';
+      const sub = sc.finished ? 'Mrs. Vu confirmed your chain at the library.' : 'The 70-minute mission window has closed. Your time counts as ' + fmt(CAP) + '.';
       app.innerHTML = topbarHTML() + '<div class="center-screen"><div style="width:min(1000px,100%);text-align:center">' +
         '<div class="mark">' + headline + '</div><p style="font-size:1.2em">' + sub + '</p>' +
         '<div class="result-grid">' +
@@ -889,7 +932,7 @@
     function tick() {
       render(false);
       const md = currentMode();
-      if (!PREVIEW) setFrozen(md === 'countdown' || md === 'play' || md === 'done');
+      if (!PREVIEW) setFrozen(md === 'countdown' || md === 'play' || md === 'done' || md === 'checking');
       else if (!EMBED && roomId) drawPreviewTools();
       const now = DB.now();
       const clock = $('[data-clock]');
@@ -905,6 +948,7 @@
       const cd = $('[data-countdown]');
       if (cd && game && game.startAt) cd.textContent = Math.max(1, Math.ceil((game.startAt - now) / 1000));
       updateHelpUI(md);
+      updateSentBack(md);
       const paused = roomId && game && game.status === 'paused' && currentMode() === 'play';
       if (paused && !pauseEl) {
         pauseEl = document.createElement('div'); pauseEl.className = 'pause-layer';
@@ -926,8 +970,8 @@
     const started = isStarted(game, now);
     const teamRows = teams.map((t, i) => {
       const chips = t.members.slice().sort((a, b) => Number(a.h.room) - Number(b.h.room)).map(m => {
-        const cls = m.sc.done ? (m.sc.finished ? 'done' : 'capped') : '';
-        const val = m.sc.done ? fmt(m.sc.score) : (started ? 'in play' : 'ready');
+        const cls = m.sc.checking ? 'checking' : m.sc.done ? (m.sc.finished ? 'done' : 'capped') : '';
+        const val = m.sc.checking ? 'checking' : m.sc.done ? fmt(m.sc.score) : (started ? 'in play' : 'ready');
         const me = m.h.room === highlightRoom ? ' style="outline:3px solid var(--tinsel);outline-offset:2px"' : '';
         return '<span class="room-chip ' + cls + '"' + me + '>' + esc(m.h.room) + ' ' + esc(m.h.teacher) + ': ' + val + '</span>';
       }).join('');
@@ -950,7 +994,7 @@
 
   function gameOver(rooms, game, now) {
     if (!isStarted(game, now)) return false;
-    return G.homerooms.every(h => roomScore((rooms || {})[h.room], game, now).done);
+    return G.homerooms.every(h => { const sc = roomScore((rooms || {})[h.room], game, now); return sc.done && !sc.checking; });
   }
   const standingsRevealed = (rooms, game, now) => !!(game && game.revealed) || gameOver(rooms, game, now);
   function drawWaiting(el, rooms, game, myRoom) {
@@ -1003,9 +1047,9 @@
     let game = null, rooms = {};
     const app = $('#app');
     const tabs = viewTabs([['checkin', 'Check-in'], ['board', 'Leaderboard']], 'ff-lib-tab');
-    app.innerHTML = '<div class="lib-tabs-wrap">' + tabs.html + '</div><div data-pane="board"><div data-lboard></div></div><div class="lib" data-pane="checkin"><div class="lib-head"><div><h1>Library check-in</h1><p class="muted" style="max-width:60ch;margin:.3em 0 0">Tap a room the moment its runners arrive. If their chain isn\'t right, tap the room again to undo, then send them back. Their clock keeps counting as if it never stopped.</p></div>' +
+    app.innerHTML = '<div class="lib-tabs-wrap">' + tabs.html + '</div><div data-pane="board"><div data-lboard></div></div><div class="lib" data-pane="checkin"><div class="lib-head"><div><h1>Library check-in</h1><p class="muted" style="max-width:64ch;margin:.3em 0 0">Tap a room the moment its runners arrive, and their clock stops while you check. Then tap it again to <strong>confirm</strong> the chain or <strong>send them back</strong>. Sending back restarts their clock as if it never stopped.</p></div>' +
       '<div class="clock-wrap"><div class="clock" data-clock>0:00</div><div class="clock-sub">Mission clock</div></div></div>' +
-      '<div class="lib-grid" data-grid></div><p class="muted small" style="margin-top:1.5rem">Backup: if this screen stops working, write down each room and the clock time on the paper log.</p></div>';
+      '<div data-checking></div><div class="lib-grid" data-grid></div><p class="muted small" style="margin-top:1.5rem">Backup: if this screen stops working, write down each room and the clock time on the paper log.</p></div>';
     const grid = $('[data-grid]');
     let lastSig = '';
     const drawLB = () => { if (tabs.cur() === 'board') drawBoard($('[data-lboard]'), rooms, game, null); };
@@ -1014,30 +1058,45 @@
       const now = DB.now(), started = isStarted(game, now);
       const sig = JSON.stringify(Object.fromEntries(Object.entries(rooms).map(([k, r]) => [k, r && r.finish]))) + started;
       if (sig === lastSig) return; lastSig = sig;
+      const checkingNow = sortedRooms().filter(h => isChecking(rooms[h.room]));
+      $('[data-checking]').innerHTML = checkingNow.length ? '<div class="checking-strip"><strong>Checking now:</strong>' +
+        checkingNow.map(h => '<button class="btn sm primary" data-room="' + esc(h.room) + '">Room ' + esc(h.room) + ' ' + esc(h.teacher) + '</button>').join('') + '</div>' : '';
       grid.innerHTML = sortedRooms().map(h => {
         const r = rooms[h.room], t = teamById[h.team];
-        const done = r && r.finish;
-        return '<button class="lib-btn ' + (done ? 'done' : '') + '" style="--tc:' + t.color + '" data-room="' + esc(h.room) + '"' + (!started && !done ? ' aria-disabled="true"' : '') + '>' +
+        const done = r && r.finish, chk = isChecking(r);
+        return '<button class="lib-btn ' + (chk ? 'checking' : done ? 'done' : '') + '" style="--tc:' + t.color + '" data-room="' + esc(h.room) + '"' + (!started && !done ? ' aria-disabled="true"' : '') + '>' +
           '<span class="rm">' + esc(h.room) + '</span><span class="tn">' + esc(h.teacher) + '</span><span class="muted small">' + esc(t.name) + '</span>' +
-          '<span class="act">' + (done ? 'Checked in at ' + fmt(done.elapsed) + '. Tap to undo.' : (started ? 'Tap when runners arrive' : 'Waiting for start')) + '</span></button>';
+          '<span class="act">' + (chk ? 'Checking. Stopped at ' + fmt(done.elapsed) + '. Tap to confirm or send back.' : done ? 'Confirmed at ' + fmt(done.elapsed) + '. Tap to undo.' : (started ? 'Tap when runners arrive' : 'Waiting for start')) + '</span></button>';
       }).join('');
     }
-    grid.addEventListener('click', async e => {
+    $('.lib').addEventListener('click', async e => {
       const b = e.target.closest('[data-room]'); if (!b) return;
       const id = b.dataset.room, r = rooms[id];
       const now = DB.now();
+      if (isChecking(r)) {
+        openModal('<h2>' + esc(roomName(id)) + '</h2><p>Clock stopped at <strong>' + fmt(r.finish.elapsed) + '</strong>. Is their chain correct?</p>' +
+          '<div class="action-list" style="margin-top:1rem"><button class="btn primary big" data-ck="ok">Correct: confirm their finish</button>' +
+          '<button class="btn danger big" data-ck="back">Not correct: send them back</button></div>' +
+          '<div class="row"><button class="btn" data-x>Still checking</button></div>', {
+          onOpen(w, close) {
+            $('[data-x]', w).onclick = close;
+            $('[data-ck="ok"]', w).onclick = () => { confirmFinish(id, 'Library'); close(); };
+            $('[data-ck="back"]', w).onclick = () => { sendBack(id, 'Library'); close(); };
+          }
+        });
+        return;
+      }
       if (r && r.finish) {
-        if (await confirmBox({ title: 'Undo check-in for ' + roomName(id) + '?', text: 'Their clock will pick back up as if it never stopped.', ok: 'Undo check-in', danger: true })) {
-          DB.remove('rooms/' + id + '/finish');
-          log('Library undid check-in for ' + roomName(id), id);
+        if (await confirmBox({ title: 'Undo confirmation for ' + roomName(id) + '?', text: 'Their room goes back to checking. Use this if you confirmed the wrong room.', ok: 'Undo confirmation', danger: true })) {
+          DB.update('rooms/' + id + '/finish', { status: 'checking', confirmedAt: null });
+          log('Library undid the confirmation for ' + roomName(id), id);
         }
         return;
       }
       if (!isStarted(game, now)) return;
       const el = gameElapsed(game, now);
-      if (await confirmBox({ title: 'Stop the clock for ' + roomName(id) + '?', text: 'Their time will be recorded as <strong>' + fmt(el) + '</strong> plus any hint penalties.', ok: 'Stop their clock' })) {
-        DB.set('rooms/' + id + '/finish', { elapsed: el, by: 'library', at: now });
-        log('Library checked in ' + roomName(id) + ' at ' + fmt(el), id);
+      if (await confirmBox({ title: 'Stop the clock for ' + roomName(id) + '?', text: 'Their clock stops at <strong>' + fmt(el) + '</strong> while you check their chain.', ok: 'Stop their clock' })) {
+        startCheck(id, gameElapsed(game, now), 'library');
       }
     });
     DB.on('game', v => { game = v; lastSig = ''; draw(); });
@@ -1207,7 +1266,8 @@
       if (r && r.hold) warns.unshift('Clock paused for help');
       return '<div class="card' + (stuck ? ' stuck' : '') + (r && r.help ? ' needs-help' : '') + (r && r.claim && !on ? ' offline' : '') + '">' +
         '<div class="top"><span class="rm">' + esc(h.room) + '</span><span>' + esc(h.teacher) + '</span><span class="dot ' + (on ? '' : (r && r.claim ? 'off' : 'warn')) + '" title="' + (on ? 'Online' : 'Offline') + '"></span></div>' +
-        (sc.done ? '<div class="done-line">' + (sc.finished ? 'Finished ' + fmt(sc.score) : 'Capped ' + fmt(CAP)) + '</div>'
+        (sc.checking ? '<div class="done-line" style="color:var(--ice)">Library checking (' + fmt(r.finish.elapsed) + ')</div>'
+          : sc.done ? '<div class="done-line">' + (sc.finished ? 'Finished ' + fmt(sc.score) : 'Capped ' + fmt(CAP)) + '</div>'
           : '<div class="step">' + (r && r.claim ? esc(st.label) : '<span class="muted">Not checked in</span>') + '</div>') +
         '<div class="meta">' + (started && !sc.done && r && r.claim ? '<span>' + fmt(onStep) + ' on this step</span>' : '') +
         (hintsUsed ? '<span>' + hintsUsed + ' hint' + (hintsUsed > 1 ? 's' : '') + ' (+' + fmt(sc.pen) + ')</span>' : '') +
@@ -1238,7 +1298,7 @@
           const v = await promptBox({ title: 'Reset the whole game?', text: 'This clears every room\'s progress, times, hints and the activity log. Check-ins are kept. Type RESET to confirm.', fields: [{ label: 'Confirm', placeholder: 'RESET' }], ok: 'Reset game' });
           if (!v || v[0].toUpperCase() !== 'RESET') return;
           const upd = { game: { status: 'lobby', runId: newId() }, log: null };
-          G.homerooms.forEach(h => { const p = 'rooms/' + h.room + '/'; upd[p + 'progress'] = null; upd[p + 'finish'] = null; upd[p + 'credits'] = null; upd[p + 'help'] = null; upd[p + 'hold'] = null; });
+          G.homerooms.forEach(h => { const p = 'rooms/' + h.room + '/'; upd[p + 'progress'] = null; upd[p + 'finish'] = null; upd[p + 'credits'] = null; upd[p + 'help'] = null; upd[p + 'hold'] = null; upd[p + 'sentBack'] = null; });
           DB.update('', upd);
           log('Game reset');
         }
@@ -1260,6 +1320,7 @@
         '<div style="display:flex;gap:.6rem"><select data-jumpto>' + opts + '</select><button class="btn" data-m="jump">Jump</button></div>' +
         '<button class="btn" data-m="credit">Give a time credit (tech problem)</button>' +
         (r.hold ? '<button class="btn primary" data-m="holdoff">Resume this room\'s clock (credit the paused time)</button>' : '<button class="btn" data-m="holdon">Pause this room\'s clock</button>') +
+        (isChecking(r) ? '<button class="btn primary" data-m="confirm">Confirm their finish (chain is correct)</button><button class="btn danger" data-m="sendback">Send them back (restart their clock)</button>' : '') +
         (r.finish ? '<button class="btn danger" data-m="unfinish">Clear finish time</button>' : '<button class="btn" data-m="finish">Record finish time by hand (from paper log)</button>') +
         (r.claim ? '<button class="btn danger" data-m="release">Release this room from its computer</button>' : '') +
         '</div><div class="row"><button class="btn primary" data-x>Done</button></div>', {
@@ -1276,6 +1337,8 @@
             if (act === 'next') setStep(i + 1, 'advanced');
             if (act === 'back') setStep(i - 1, 'back one step');
             if (act === 'jump') setStep(Number($('[data-jumpto]', w).value), 'jump');
+            if (act === 'confirm') { confirmFinish(id, 'Control'); close(); return; }
+            if (act === 'sendback') { sendBack(id, 'Control'); close(); return; }
             if (act === 'holdon') { holdOn(id); close(); return; }
             if (act === 'holdoff') { holdOff(id); close(); return; }
             if (act === 'credit') {
